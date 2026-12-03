@@ -22,16 +22,24 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.springframework.http.HttpMethod.GET
 import org.springframework.mock.web.MockHttpServletRequest
-import org.springframework.security.web.util.matcher.AntPathRequestMatcher.antMatcher
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher
 
 /** The security rule uses OPTIONS_URL as is: its {configurationId} must match any one path segment. */
 class OptionsUrlMatcherTest {
-    private val matcher = antMatcher(GET, "$OPTIONS_URL/**")
+    private val matcher = PathPatternRequestMatcher.withDefaults().matcher(GET, "$OPTIONS_URL/**")
 
     @Test
     fun `should match the options endpoints of any configuration`() {
-        assertTrue(matcher.matches(get("/api/v1/plugin/event-message-bridge/configuration/4ac9a49f-4aeb-4f91-86d9-853fd95a1b33/event-origins")))
-        assertTrue(matcher.matches(get("/api/v1/plugin/event-message-bridge/configuration/abc/event-origins/def/event-items")))
+        assertTrue(
+            matcher.matches(
+                get(
+                    "/api/v1/plugin/event-message-bridge/configuration/4ac9a49f-4aeb-4f91-86d9-853fd95a1b33/event-origins",
+                ),
+            ),
+        )
+        assertTrue(
+            matcher.matches(get("/api/v1/plugin/event-message-bridge/configuration/abc/event-origins/def/event-items")),
+        )
     }
 
     @Test

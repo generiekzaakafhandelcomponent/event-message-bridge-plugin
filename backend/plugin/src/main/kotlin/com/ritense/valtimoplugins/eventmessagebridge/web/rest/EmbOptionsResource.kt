@@ -16,7 +16,6 @@
 
 package com.ritense.valtimoplugins.eventmessagebridge.web.rest
 
-import com.fasterxml.jackson.databind.JsonNode
 import com.ritense.plugin.domain.PluginConfigurationId
 import com.ritense.plugin.service.PluginService
 import com.ritense.valtimo.contract.annotation.SkipComponentScan
@@ -28,6 +27,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
+import tools.jackson.databind.JsonNode
 import java.util.UUID
 
 /**

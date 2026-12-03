@@ -20,13 +20,13 @@ import com.ritense.plugin.annotation.Plugin
 import com.ritense.plugin.annotation.PluginAction
 import com.ritense.plugin.annotation.PluginActionProperty
 import com.ritense.plugin.annotation.PluginProperty
-import com.fasterxml.jackson.databind.JsonNode
 import com.ritense.processlink.domain.ActivityTypeWithEventName.MESSAGE_START_EVENT_START
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.http.HttpStatus
 import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.web.client.RestClient
 import org.springframework.web.server.ResponseStatusException
+import tools.jackson.databind.JsonNode
 import java.util.UUID
 
 /**
@@ -53,7 +53,8 @@ open class EventMessageBridgePlugin {
     open fun eventItems(originId: UUID): JsonNode = getFromEmb("/api/v1/event-origins/$originId/event-items")
 
     private fun getFromEmb(path: String): JsonNode =
-        restClient.get()
+        restClient
+            .get()
             .uri(embAppUrl.trimEnd('/') + path)
             .header(API_KEY_HEADER, embApiSecret)
             .retrieve()
@@ -83,12 +84,14 @@ open class EventMessageBridgePlugin {
         const val RECEIVE_EVENT_ACTION_KEY = "receive-emb-event"
         const val API_KEY_HEADER = "X-EMB-API-Key"
         private val restClient =
-            RestClient.builder()
-                .requestFactory(SimpleClientHttpRequestFactory().apply {
-                    setConnectTimeout(5_000)
-                    setReadTimeout(10_000)
-                })
-                .build()
+            RestClient
+                .builder()
+                .requestFactory(
+                    SimpleClientHttpRequestFactory().apply {
+                        setConnectTimeout(5_000)
+                        setReadTimeout(10_000)
+                    },
+                ).build()
         private val logger = KotlinLogging.logger {}
     }
 }
