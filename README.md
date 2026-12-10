@@ -1,6 +1,6 @@
 # Event Message Bridge Plugin
 
-A GZAC plugin that starts a case when the Event Message Bridge receives an event. A process link on a BPMN message
+A Valtimo plugin that starts a case when the Event Message Bridge receives an event. A process link on a BPMN message
 start event subscribes the process to an Event Message Bridge event item.
 
 ## Getting started

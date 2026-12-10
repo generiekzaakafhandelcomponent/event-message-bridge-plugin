@@ -24,7 +24,9 @@ import com.ritense.document.domain.Document
 import com.ritense.document.domain.impl.JsonSchemaDocumentId
 import com.ritense.document.service.DocumentService
 import com.ritense.document.service.result.CreateDocumentResult
+import com.ritense.plugin.domain.PluginConfigurationId
 import com.ritense.plugin.domain.PluginProcessLink
+import com.ritense.plugin.service.PluginService
 import com.ritense.processdocument.domain.ProcessDefinitionCaseDefinition
 import com.ritense.processdocument.domain.ProcessDefinitionCaseDefinitionId
 import com.ritense.processdocument.domain.ProcessDefinitionId
@@ -36,12 +38,14 @@ import com.ritense.processlink.repository.ValtimoPluginProcessLinkRepository
 import com.ritense.valtimo.contract.case_.CaseDefinitionId
 import com.ritense.valtimoplugins.eventmessagebridge.BaseTest
 import com.ritense.valtimoplugins.eventmessagebridge.domain.ProcessedEvent
+import com.ritense.valtimoplugins.eventmessagebridge.plugin.EventMessageBridgePlugin
 import com.ritense.valtimoplugins.eventmessagebridge.repository.ProcessedEventRepository
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito.RETURNS_SELF
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
@@ -53,8 +57,12 @@ import org.mockito.kotlin.whenever
 import org.operaton.bpm.engine.RepositoryService
 import org.operaton.bpm.engine.RuntimeService
 import org.operaton.bpm.engine.repository.ProcessDefinition
+import org.operaton.bpm.engine.runtime.ActivityInstance
+import org.operaton.bpm.engine.runtime.EventSubscription
+import org.operaton.bpm.engine.runtime.EventSubscriptionQuery
 import org.operaton.bpm.engine.runtime.MessageCorrelationBuilder
 import org.operaton.bpm.engine.runtime.ProcessInstance
+import org.operaton.bpm.engine.runtime.ProcessInstanceQuery
 import org.operaton.bpm.model.bpmn.BpmnModelInstance
 import org.operaton.bpm.model.bpmn.instance.CatchEvent
 import org.operaton.bpm.model.bpmn.instance.Message
@@ -74,6 +82,7 @@ class EventCaseStartServiceTest : BaseTest() {
     private lateinit var processDocumentAssociationService: ProcessDocumentAssociationService
     private lateinit var caseDefinitionService: CaseDefinitionService
     private lateinit var processedEventRepository: ProcessedEventRepository
+    private lateinit var pluginService: PluginService
     private lateinit var service: EventCaseStartService
 
     @BeforeEach
@@ -86,6 +95,7 @@ class EventCaseStartServiceTest : BaseTest() {
         processDocumentAssociationService = mock()
         caseDefinitionService = mock()
         processedEventRepository = mock()
+        pluginService = mock()
         doReturn(Optional.empty<ProcessDocumentInstance>())
             .whenever(processDocumentAssociationService)
             .findProcessDocumentInstance(any())
@@ -101,6 +111,7 @@ class EventCaseStartServiceTest : BaseTest() {
                 caseDefinitionService,
                 jacksonObjectMapper(),
                 processedEventRepository,
+                pluginService,
             )
     }
 
@@ -159,6 +170,23 @@ class EventCaseStartServiceTest : BaseTest() {
         assertEquals(1, first.startedCases.size)
         assertEquals(first.startedCases, second.startedCases)
         verify(documentService, org.mockito.kotlin.times(1)).createDocument(any())
+    }
+
+    @Test
+    fun `should start a case again for a processed event when the configuration skips the duplicate check`() {
+        val link = linked(link(EVENT_ITEM_ID))
+        givenACaseCanBeStartedFor(link)
+        givenStartMessageCorrelates()
+        val configurationId = PluginConfigurationId.newId()
+        whenever(link.pluginConfigurationId).thenReturn(configurationId)
+        whenever(pluginService.createInstance(configurationId)).thenReturn(EventMessageBridgePlugin().apply { skipDuplicateCheck = true })
+
+        service.handle(event())
+        val second = service.handle(event())
+
+        assertFalse(second.duplicate)
+        verify(documentService, org.mockito.kotlin.times(2)).createDocument(any())
+        verify(processedEventRepository, never()).saveAndFlush(any())
     }
 
     @Test
@@ -223,20 +251,105 @@ class EventCaseStartServiceTest : BaseTest() {
         verify(documentService, never()).createDocument(any())
     }
 
+    @Test
+    fun `should continue only the case at a receive task whose correlation variable holds the event's value`() {
+        val link = linked(link(EVENT_ITEM_ID, ActivityTypeWithEventName.RECEIVE_TASK_END, "/CasusId", "casusId"))
+        val cases = givenWaitingCase()
+        val activityInstance = mock<ActivityInstance>()
+        whenever(activityInstance.id).thenReturn("activity-instance-1")
+        whenever(activityInstance.executionIds).thenReturn(arrayOf("execution-1"))
+        val tree = mock<ActivityInstance>()
+        whenever(tree.getActivityInstances(ACTIVITY_ID)).thenReturn(arrayOf(activityInstance))
+        whenever(runtimeService.getActivityInstance(PROCESS_INSTANCE_ID)).thenReturn(tree)
+
+        val result = service.handle(event(data = """{"CasusId": "80008"}"""))
+
+        verify(cases).variableValueEquals("casusId", "80008")
+        verify(runtimeService).signal(eq("execution-1"), any<Map<String, Any>>())
+        assertEquals(listOf(StartedCase(link.id, "Verwerk event", PROCESS_INSTANCE_ID, DOCUMENT_ID.toString())), result.continuedCases)
+        verify(processedEventRepository, never()).deleteByEventId(EVENT_ID)
+    }
+
+    @Test
+    fun `should correlate the message of a waiting catch event`() {
+        linked(link(EVENT_ITEM_ID, ActivityTypeWithEventName.INTERMEDIATE_CATCH_EVENT_END, "/CasusId", "casusId"))
+        givenWaitingCase()
+        val subscription = mock<EventSubscription>()
+        whenever(subscription.id).thenReturn("subscription-1")
+        whenever(subscription.eventName).thenReturn("emb-event")
+        whenever(subscription.executionId).thenReturn("execution-1")
+        val subscriptions = mock<EventSubscriptionQuery>(defaultAnswer = RETURNS_SELF)
+        doReturn(listOf(subscription)).whenever(subscriptions).list()
+        doReturn(subscription).whenever(subscriptions).singleResult()
+        whenever(runtimeService.createEventSubscriptionQuery()).thenReturn(subscriptions)
+
+        val result = service.handle(event(data = """{"CasusId": "80008"}"""))
+
+        verify(runtimeService).messageEventReceived(eq("emb-event"), eq("execution-1"), any<Map<String, Any>>())
+        assertEquals(1, result.continuedCases.size)
+    }
+
+    @Test
+    fun `should never continue waiting cases for a link without a correlation`() {
+        linked(link(EVENT_ITEM_ID, ActivityTypeWithEventName.RECEIVE_TASK_END))
+
+        val result = service.handle(event(data = """{"CasusId": "80008"}"""))
+
+        assertTrue(result.continuedCases.isEmpty())
+        verify(runtimeService, never()).createProcessInstanceQuery()
+        verify(runtimeService, never()).signal(any(), any<Map<String, Any>>())
+        verify(processedEventRepository).deleteByEventId(EVENT_ID)
+    }
+
+    @Test
+    fun `should continue nothing when the event has no value at the correlation key`() {
+        linked(link(EVENT_ITEM_ID, ActivityTypeWithEventName.RECEIVE_TASK_END, "/CasusId", "casusId"))
+
+        val result = service.handle(event(data = """{"other": "80008"}"""))
+
+        assertTrue(result.continuedCases.isEmpty())
+        verify(runtimeService, never()).createProcessInstanceQuery()
+    }
+
+    private fun givenWaitingCase(): ProcessInstanceQuery {
+        val case = mock<ProcessInstance>()
+        whenever(case.id).thenReturn(PROCESS_INSTANCE_ID)
+        whenever(case.businessKey).thenReturn(DOCUMENT_ID.toString())
+        val cases = mock<ProcessInstanceQuery>(defaultAnswer = RETURNS_SELF)
+        doReturn(listOf(case)).whenever(cases).list()
+        whenever(runtimeService.createProcessInstanceQuery()).thenReturn(cases)
+        val processDefinition = mock<ProcessDefinition>()
+        whenever(processDefinition.name).thenReturn("Verwerk event")
+        whenever(repositoryService.getProcessDefinition(PROCESS_DEFINITION_ID)).thenReturn(processDefinition)
+        return cases
+    }
+
     private val bpmnModel = mock<BpmnModelInstance>()
 
-    private fun event() = EmbEvent(eventId = EVENT_ID, eventItemId = EVENT_ITEM_ID)
+    private fun event(data: String? = null) =
+        EmbEvent(eventId = EVENT_ID, eventItemId = EVENT_ITEM_ID, data = data?.let { ObjectMapper().readTree(it) })
 
     private fun linked(vararg links: PluginProcessLink): PluginProcessLink {
         whenever(pluginProcessLinkRepository.findByPluginActionDefinitionKey("receive-emb-event")).thenReturn(links.toList())
         return links.first()
     }
 
-    private fun link(eventItemId: String?): PluginProcessLink {
-        val actionProperties = eventItemId?.let { ObjectMapper().createObjectNode().put("eventItemId", it) }
+    private fun link(
+        eventItemId: String?,
+        activityType: ActivityTypeWithEventName = ActivityTypeWithEventName.MESSAGE_START_EVENT_START,
+        correlationKey: String? = null,
+        correlationVariable: String? = null,
+    ): PluginProcessLink {
+        val actionProperties =
+            eventItemId?.let {
+                ObjectMapper().createObjectNode()
+                    .put("eventItemId", it)
+                    .put("correlationKey", correlationKey)
+                    .put("correlationVariable", correlationVariable)
+            }
         return mock<PluginProcessLink>().also {
             whenever(it.id).thenReturn(UUID.randomUUID())
-            whenever(it.activityType).thenReturn(ActivityTypeWithEventName.MESSAGE_START_EVENT_START)
+            whenever(it.activityType).thenReturn(activityType)
             whenever(it.activityId).thenReturn(ACTIVITY_ID)
             whenever(it.processDefinitionId).thenReturn(PROCESS_DEFINITION_ID)
             whenever(it.actionProperties).thenReturn(actionProperties)

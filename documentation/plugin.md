@@ -5,7 +5,8 @@
 Starts a case when the Event Message Bridge (EMB) receives an event. EMB listens to
 event sources (Azure Event Hub, Kafka, RabbitMQ) through a Camel route per *event item*. A process link on a BPMN
 message start event subscribes that process to one event item: every event EMB reports for it starts a case of the
-case definition the process belongs to.
+case definition the process belongs to. A process link on a receive task or intermediate message catch event continues
+the waiting case whose correlation variable matches the event (see [Actions](#actions)).
 
 Matching uses only the event item id on the process link, never the BPMN message name.
 
@@ -62,15 +63,20 @@ import {
 
 ### Receive EMB event (`receive-emb-event`)
 
-Link it to a **message start event** of a case process.
+Link it to a **message start event** of a case process to start a case, or to a **receive task** or **intermediate
+message catch event** to continue the case waiting there.
 
-| Property      | Required | Description                                                                                   |
-|---------------|----------|-----------------------------------------------------------------------------------------------|
-| `originId`    | Yes      | The event origin in EMB; only used to fill the event item select                               |
-| `eventItemId` | Yes      | The event item in EMB whose events start a case of this process; matching uses only this id   |
+| Property              | Required                          | Description                                                                 |
+|-----------------------|-----------------------------------|-----------------------------------------------------------------------------|
+| `originId`            | Yes                               | The event origin in EMB; only used to fill the event item select            |
+| `eventItemId`         | Yes                               | The event item in EMB whose events this link receives; matching uses only this id |
+| `correlationKey`      | On a receive task or catch event  | JSON Pointer to the value in the event's data, e.g. `/CasusId`              |
+| `correlationVariable` | On a receive task or catch event  | The process variable of the waiting case that must hold that value, e.g. `casusId` |
 
-Both are chosen from select lists filled from EMB through the plugin configuration (see
-[Origins and event items](#origins-and-event-items)).
+The origin and event item are chosen from select lists filled from EMB through the plugin configuration (see
+[Origins and event items](#origins-and-event-items)). The link editor can't tell which BPMN element it is on, so it
+only checks that the two correlation fields are filled in together; a receive task or catch event link without them
+continues nothing and logs a warning. There is no "continue every waiting case" mode.
 
 The action never runs as a process step: the process link is the subscription.
 
@@ -80,6 +86,8 @@ The action never runs as a process step: the process link is the subscription.
   the service token GZAC pushes to it.
 - The process must belong to a case definition: the plugin only starts cases, not system processes.
 - GZAC's backend can reach EMB at the configuration's `embAppUrl`.
+- EMB runs on the same domain as Valtimo (e.g. `emb.example.com` next to `gzac.example.com`): EMB's UI is shown in an
+  iframe in Valtimo, and browsers that block third-party cookies drop its login session cookie on any other domain.
 
 ## Setting up the Event Message Bridge
 
@@ -144,14 +152,27 @@ For every `receive-emb-event` link on a message start event whose `eventItemId` 
 
 A link that cannot be started is skipped with a log line; the other links still start their cases.
 
-The response lists the started cases; `businessKey` is the case document id:
+For every link on a receive task or intermediate catch event whose `eventItemId` is the event's, the plugin reads the
+value at `correlationKey` in the event's data and continues only the active case process instances of that process
+definition whose `correlationVariable` equals it, and that wait at the linked element:
+
+- a receive task is signalled;
+- a catch event, also one behind an event-based gateway, receives its message.
+
+The process must have stored the correlation variable as **text** before it waits, for example from `eventData` in its
+start event or a script task. What waits is collected for all links before any link acts, so one event never continues
+the same case twice. An event that arrives before the case waits continues nothing; EMB shows it as `NO_CASE`, and
+**Resend** in EMB delivers it again once the case waits.
+
+The response lists the started and continued cases; `businessKey` is the case document id:
 
 ```json
 {
   "duplicate": false,
   "startedCases": [
     { "processLinkId": "…", "processInstanceId": "…", "businessKey": "…" }
-  ]
+  ],
+  "continuedCases": []
 }
 ```
 
@@ -167,9 +188,10 @@ The response lists the started cases; `businessKey` is the case document id:
 
 The plugin creates an `emb_processed_event` table. An event id is recorded before its cases are started, so a
 delivery of the same event again starts nothing and returns `"duplicate": true`. When starting a case fails with an
-error, the record rolls back with it, and EMB can send the event again. When no case was started, because every matching
-link was skipped, the record is removed too: EMB can then resend the event once the links are fixed. A record
-without started cases never counts as a duplicate.
+error, the record rolls back with it, and EMB can send the event again. When no case was started or continued, because every
+matching link was skipped or no case waited, the record is removed too: EMB can then resend the event once the links are
+fixed or the case waits. A record without started cases never counts as a duplicate. The `continued_cases` column
+holds the continued cases.
 
 | Column         | Description                     |
 |----------------|---------------------------------|
