@@ -25,6 +25,7 @@ import com.ritense.case.service.CaseDefinitionService
 import com.ritense.document.domain.impl.request.NewDocumentRequest
 import com.ritense.document.service.DocumentService
 import com.ritense.plugin.domain.PluginProcessLink
+import com.ritense.plugin.service.PluginService
 import com.ritense.processdocument.domain.ProcessDefinitionId
 import com.ritense.processdocument.domain.impl.OperatonProcessInstanceId
 import com.ritense.processdocument.service.ProcessDefinitionCaseDefinitionService
@@ -33,11 +34,13 @@ import com.ritense.processlink.domain.ActivityTypeWithEventName
 import com.ritense.processlink.repository.ValtimoPluginProcessLinkRepository
 import com.ritense.valtimoplugins.eventmessagebridge.domain.ProcessedEvent
 import com.ritense.valtimoplugins.eventmessagebridge.domain.ReceiveEventProperties
+import com.ritense.valtimoplugins.eventmessagebridge.plugin.EventMessageBridgePlugin
 import com.ritense.valtimoplugins.eventmessagebridge.plugin.EventMessageBridgePlugin.Companion.RECEIVE_EVENT_ACTION_KEY
 import com.ritense.valtimoplugins.eventmessagebridge.repository.ProcessedEventRepository
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.operaton.bpm.engine.RepositoryService
 import org.operaton.bpm.engine.RuntimeService
+import org.operaton.bpm.engine.runtime.ActivityInstance
 import org.operaton.bpm.model.bpmn.instance.CatchEvent
 import org.operaton.bpm.model.bpmn.instance.MessageEventDefinition
 import org.operaton.bpm.model.bpmn.instance.Process
@@ -53,7 +56,7 @@ data class EmbEvent(
     val data: JsonNode? = null,
 )
 
-/** A case started for an event. [businessKey] is the id of the case document. */
+/** A case started, or continued, for an event. [businessKey] is the id of the case document. */
 data class StartedCase(
     val processLinkId: UUID,
     /** The process definition's name, or its key when it has no name. */
@@ -63,15 +66,25 @@ data class StartedCase(
 )
 
 data class EventResult(
-    /** True when the event was handled before; nothing was started this time and [startedCases] are those of the first time. */
+    /** True when the event was handled before; nothing was done this time and the cases are those of the first time. */
     val duplicate: Boolean,
     val startedCases: List<StartedCase>,
+    val continuedCases: List<StartedCase> = emptyList(),
+)
+
+/** A case waiting for the event: [id] is the receive task's activity instance or the catch event's message subscription. */
+private data class Wait(
+    val processInstanceId: String,
+    val businessKey: String,
+    val id: String,
 )
 
 /**
- * Starts a case for every receive-emb-event process link on a message start event whose
- * eventItemId is the event's. Matching uses only that property, never the BPMN message name.
- * Ported from the cloud-event-plugin's CloudEventProcessLinkListener, for message start events only.
+ * Handles every receive-emb-event process link whose eventItemId is the event's. Matching uses only
+ * that property, never the BPMN message name. A link on a message start event starts a case; a link
+ * on a receive task or intermediate catch event continues only the cases waiting there whose
+ * correlation variable holds the event's correlation value, never every waiting case.
+ * Ported from the cloud-event-plugin's CloudEventProcessLinkListener.
  */
 open class EventCaseStartService(
     private val pluginProcessLinkRepository: ValtimoPluginProcessLinkRepository,
@@ -83,6 +96,7 @@ open class EventCaseStartService(
     private val caseDefinitionService: CaseDefinitionService,
     private val objectMapper: ObjectMapper,
     private val processedEventRepository: ProcessedEventRepository,
+    private val pluginService: PluginService,
 ) {
     // One transaction: when a case cannot be started, the processed-event row rolls back with it, so EMB can retry.
     @Transactional
@@ -90,43 +104,169 @@ open class EventCaseStartService(
         val processLinks =
             pluginProcessLinkRepository
                 .findByPluginActionDefinitionKey(RECEIVE_EVENT_ACTION_KEY)
-                .filter { it.activityType == ActivityTypeWithEventName.MESSAGE_START_EVENT_START }
-                .filter { eventItemIdOf(it) == event.eventItemId }
+                .filter { it.activityType in SUPPORTED_ACTIVITY_TYPES }
+                .filter { propertiesOf(it)?.eventItemId?.trim() == event.eventItemId }
         if (processLinks.isEmpty()) {
             logger.debug { "EMB event '${event.eventId}' for event item '${event.eventItemId}' matched no process link" }
             return EventResult(duplicate = false, startedCases = emptyList())
         }
 
+        if (processLinks.any { skipsDuplicateCheck(it) }) {
+            logger.warn { "Duplicate check skipped for EMB event '${event.eventId}': a plugin configuration has skipDuplicateCheck on" }
+            return handleLinks(processLinks, event, null)
+        }
+
         val processed = processedEventRepository.findById(event.eventId).orElse(null)
         if (processed?.startedCases != null) {
             logger.debug { "Skipping duplicate EMB event '${event.eventId}'" }
-            return EventResult(duplicate = true, startedCases = objectMapper.readValue(processed.startedCases!!))
+            return EventResult(
+                duplicate = true,
+                startedCases = objectMapper.readValue(processed.startedCases!!),
+                continuedCases = processed.continuedCases?.let { objectMapper.readValue(it) } ?: emptyList(),
+            )
         }
+
         // A row without started cases is left from a delivery that started nothing: not a duplicate, handle it again.
         if (processed != null) processedEventRepository.deleteByEventId(event.eventId)
         // Inserted and flushed now, so a concurrent delivery of the same event fails on this row
         // before it acts on anything, rather than after.
         val processedEvent = ProcessedEvent(eventId = event.eventId)
         processedEventRepository.saveAndFlush(processedEvent)
-
-        val variables = buildProcessVariables(event)
-        val startedCases = processLinks.mapNotNull { startCase(it, variables) }
-        if (startedCases.isEmpty()) {
-            // Nothing to guard against starting twice: forget the event, so EMB can resend it once a link is fixed.
-            processedEventRepository.deleteByEventId(event.eventId)
-            return EventResult(duplicate = false, startedCases = emptyList())
-        }
-        // processedEvent is managed since its insert: this change is written on commit.
-        processedEvent.startedCases = objectMapper.writeValueAsString(startedCases)
-        return EventResult(duplicate = false, startedCases = startedCases)
+        return handleLinks(processLinks, event, processedEvent)
     }
 
-    private fun eventItemIdOf(processLink: PluginProcessLink): String? =
-        processLink.actionProperties
-            ?.let { objectMapper.treeToValue(it, ReceiveEventProperties::class.java) }
-            ?.eventItemId
-            ?.trim()
-            ?.takeUnless { it.isEmpty() }
+    /** Without [processedEvent] nothing is recorded, so the event can be handled again. */
+    private fun handleLinks(
+        processLinks: List<PluginProcessLink>,
+        event: EmbEvent,
+        processedEvent: ProcessedEvent?,
+    ): EventResult {
+        val variables = buildProcessVariables(event)
+        // What waits at each link is collected before any link acts: a case this event moves onto
+        // another linked activity, or a case it starts, must not receive the same event again.
+        val linksWithWaits =
+            processLinks.map {
+                it to if (it.activityType == ActivityTypeWithEventName.MESSAGE_START_EVENT_START) null else findWaits(it, event)
+            }
+        val startedCases = mutableListOf<StartedCase>()
+        val continuedCases = mutableListOf<StartedCase>()
+        linksWithWaits.forEach { (processLink, waits) ->
+            if (waits == null) {
+                startCase(processLink, variables)?.let(startedCases::add)
+            } else {
+                waits.mapNotNullTo(continuedCases) { continueWait(processLink, it, variables) }
+            }
+        }
+        if (startedCases.isEmpty() && continuedCases.isEmpty()) {
+            // Nothing to guard against handling twice: forget the event, so EMB can resend it once a link is
+            // fixed or the case waits for it.
+            if (processedEvent != null) processedEventRepository.deleteByEventId(event.eventId)
+            return EventResult(duplicate = false, startedCases = emptyList())
+        }
+        // processedEvent is managed since its insert: these changes are written on commit.
+        processedEvent?.startedCases = objectMapper.writeValueAsString(startedCases)
+        processedEvent?.continuedCases = objectMapper.writeValueAsString(continuedCases)
+        return EventResult(duplicate = false, startedCases = startedCases, continuedCases = continuedCases)
+    }
+
+    private fun skipsDuplicateCheck(processLink: PluginProcessLink): Boolean =
+        processLink.pluginConfigurationId
+            ?.let { pluginService.createInstance(it) as? EventMessageBridgePlugin }
+            ?.skipDuplicateCheck == true
+
+    private fun propertiesOf(processLink: PluginProcessLink): ReceiveEventProperties? =
+        processLink.actionProperties?.let { objectMapper.treeToValue(it, ReceiveEventProperties::class.java) }
+
+    /**
+     * The cases waiting at the link's activity whose correlation variable equals the event's value at the
+     * correlation key. Empty, with a log line, when the link or the event lacks a correlation: a link is
+     * never allowed to continue every waiting case. Only cases (process instances with a business key) count.
+     */
+    private fun findWaits(
+        processLink: PluginProcessLink,
+        event: EmbEvent,
+    ): List<Wait> {
+        val properties = propertiesOf(processLink)
+        val key = properties?.correlationKey?.trim()?.takeUnless { it.isEmpty() }
+        val variable = properties?.correlationVariable?.trim()?.takeUnless { it.isEmpty() }
+        if (key == null || variable == null || !key.startsWith("/")) {
+            logger.warn {
+                "Skipping process link for '${processLink.processDefinitionId}' at '${processLink.activityId}': a receive " +
+                    "task or catch event needs a correlation key (a JSON Pointer such as /CasusId) and a correlation variable"
+            }
+            return emptyList()
+        }
+        val value = event.data?.at(key)?.takeIf { it.isValueNode && !it.isNull }?.asText()
+        if (value == null) {
+            logger.debug { "EMB event '${event.eventId}' has no value at '$key' to correlate on" }
+            return emptyList()
+        }
+
+        // Suspended process instances are left waiting: the engine refuses to continue them.
+        val cases =
+            runtimeService
+                .createProcessInstanceQuery()
+                .processDefinitionId(processLink.processDefinitionId)
+                .variableValueEquals(variable, value)
+                .active()
+                .list()
+                .filter { it.businessKey != null }
+        return cases.flatMap { case ->
+            when (processLink.activityType) {
+                // Behind an event-based gateway the execution waits at the gateway, and only its message
+                // subscription is on the catch event.
+                ActivityTypeWithEventName.INTERMEDIATE_CATCH_EVENT_END ->
+                    runtimeService
+                        .createEventSubscriptionQuery()
+                        .eventType(MESSAGE_EVENT_TYPE)
+                        .processInstanceId(case.id)
+                        .activityId(processLink.activityId)
+                        .list()
+                        .map { Wait(case.id, case.businessKey, it.id) }
+
+                else -> enteredReceiveTasks(case.id, processLink).map { Wait(case.id, case.businessKey, it.id) }
+            }
+        }
+    }
+
+    /**
+     * Only a receive task that was entered and not yet left has an activity instance. An execution
+     * parked on an asynchronous continuation before or after it has a transition instance instead.
+     */
+    private fun enteredReceiveTasks(
+        processInstanceId: String,
+        processLink: PluginProcessLink,
+    ): List<ActivityInstance> =
+        runtimeService
+            .getActivityInstance(processInstanceId)
+            ?.getActivityInstances(processLink.activityId)
+            ?.toList()
+            .orEmpty()
+
+    /** Null when an earlier link of this event has already ended the wait. */
+    private fun continueWait(
+        processLink: PluginProcessLink,
+        wait: Wait,
+        variables: Map<String, Any>,
+    ): StartedCase? {
+        if (processLink.activityType == ActivityTypeWithEventName.INTERMEDIATE_CATCH_EVENT_END) {
+            val subscription =
+                runtimeService.createEventSubscriptionQuery().eventSubscriptionId(wait.id).singleResult() ?: return null
+            logger.info { "Correlating message to execution '${subscription.executionId}' at '${processLink.activityId}'" }
+            // The subscription's name has any expression in the BPMN message name resolved.
+            runtimeService.messageEventReceived(subscription.eventName, subscription.executionId, variables)
+        } else {
+            val executionId =
+                enteredReceiveTasks(wait.processInstanceId, processLink)
+                    .firstOrNull { it.id == wait.id }
+                    ?.executionIds
+                    ?.firstOrNull() ?: return null
+            logger.info { "Signaling execution '$executionId' at '${processLink.activityId}'" }
+            runtimeService.signal(executionId, variables)
+        }
+        val processDefinitionName = repositoryService.getProcessDefinition(processLink.processDefinitionId).let { it.name ?: it.key }
+        return StartedCase(processLink.id, processDefinitionName, wait.processInstanceId, wait.businessKey)
+    }
 
     /** Null, with a log line, when the link is skipped: configuration is skipped, not thrown, so one link cannot block the others. */
     private fun startCase(
@@ -274,6 +414,13 @@ open class EventCaseStartService(
     }
 
     companion object {
+        private const val MESSAGE_EVENT_TYPE = "message"
+        private val SUPPORTED_ACTIVITY_TYPES =
+            setOf(
+                ActivityTypeWithEventName.MESSAGE_START_EVENT_START,
+                ActivityTypeWithEventName.RECEIVE_TASK_END,
+                ActivityTypeWithEventName.INTERMEDIATE_CATCH_EVENT_END,
+            )
         private val logger = KotlinLogging.logger {}
     }
 }

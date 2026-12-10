@@ -39,5 +39,10 @@
             <column name="started_cases" type="TEXT"/>
         </addColumn>
     </changeSet>
+    <changeSet id="3" author="Ritense">
+        <addColumn tableName="emb_processed_event">
+            <column name="continued_cases" type="TEXT"/>
+        </addColumn>
+    </changeSet>
 
 </databaseChangeLog>

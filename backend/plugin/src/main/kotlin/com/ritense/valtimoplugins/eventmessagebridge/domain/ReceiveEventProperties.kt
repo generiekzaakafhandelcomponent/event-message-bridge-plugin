@@ -19,4 +19,8 @@ package com.ritense.valtimoplugins.eventmessagebridge.domain
 /** The action properties of a receive-emb-event process link. */
 data class ReceiveEventProperties(
     val eventItemId: String? = null,
+    /** Receive task and catch event only: JSON Pointer to the value in the event's data, e.g. `/CasusId`. */
+    val correlationKey: String? = null,
+    /** Receive task and catch event only: the process variable of the waiting case that must hold that value. */
+    val correlationVariable: String? = null,
 )

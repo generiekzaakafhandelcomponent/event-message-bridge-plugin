@@ -62,6 +62,7 @@ class EventMessageBridgeAutoConfiguration {
         caseDefinitionService: CaseDefinitionService,
         objectMapper: ObjectMapper,
         processedEventRepository: ProcessedEventRepository,
+        pluginService: PluginService,
     ): EventCaseStartService =
         EventCaseStartService(
             pluginProcessLinkRepository,
@@ -73,6 +74,7 @@ class EventMessageBridgeAutoConfiguration {
             caseDefinitionService,
             objectMapper,
             processedEventRepository,
+            pluginService,
         )
 
     @Bean
