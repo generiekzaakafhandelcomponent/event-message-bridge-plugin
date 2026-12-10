@@ -4,7 +4,7 @@
 
 - Java 21 (Valtimo 13 requires it)
 - [Docker (Desktop)](https://www.docker.com/products/docker-desktop/) for the integration tests and the example application
-- Node 20 for the frontend
+- Node 22 for the frontend
 
 ## Build and test
 

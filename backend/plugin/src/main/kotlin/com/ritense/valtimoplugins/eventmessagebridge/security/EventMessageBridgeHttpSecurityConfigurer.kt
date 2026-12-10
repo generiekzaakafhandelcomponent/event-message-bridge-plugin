@@ -24,7 +24,7 @@ import com.ritense.valtimoplugins.eventmessagebridge.web.rest.EventResource.Comp
 import org.springframework.http.HttpMethod.GET
 import org.springframework.http.HttpMethod.POST
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
-import org.springframework.security.web.util.matcher.AntPathRequestMatcher.antMatcher
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher
 
 /**
  * ADMIN only. EMB calls with the service token GZAC pushes to external plugin apps: that token
@@ -34,10 +34,13 @@ import org.springframework.security.web.util.matcher.AntPathRequestMatcher.antMa
 class EventMessageBridgeHttpSecurityConfigurer : HttpSecurityConfigurer {
     override fun configure(http: HttpSecurity) {
         try {
+            val matcher = PathPatternRequestMatcher.withDefaults()
             http.authorizeHttpRequests { requests ->
                 requests
-                    .requestMatchers(antMatcher(POST, EVENT_URL)).hasAuthority(ADMIN)
-                    .requestMatchers(antMatcher(GET, "$OPTIONS_URL/**")).hasAuthority(ADMIN)
+                    .requestMatchers(matcher.matcher(POST, EVENT_URL))
+                    .hasAuthority(ADMIN)
+                    .requestMatchers(matcher.matcher(GET, "$OPTIONS_URL/**"))
+                    .hasAuthority(ADMIN)
             }
         } catch (e: Exception) {
             throw HttpConfigurerConfigurationException(e)
