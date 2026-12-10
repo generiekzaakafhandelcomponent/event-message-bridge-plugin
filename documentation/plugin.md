@@ -16,7 +16,7 @@ Matching uses only the event item id on the process link, never the BPMN message
 
 ```kotlin
 dependencies {
-    implementation("com.ritense.valtimoplugins:event-message-bridge:1.0.0")
+    implementation("com.ritense.valtimoplugins:event-message-bridge:1.2.0")
 }
 ```
 
@@ -25,7 +25,7 @@ dependencies {
 ```json
 {
   "dependencies": {
-    "@valtimo-plugins/event-message-bridge": "1.0.0"
+    "@valtimo-plugins/event-message-bridge": "1.2.0"
   }
 }
 ```
