@@ -24,7 +24,7 @@ import org.springframework.data.domain.Persistable
 import java.time.Instant
 
 /**
- * An EMB event that has started its cases. Always new, so saving it inserts rather than merges:
+ * An EMB event that has started or continued its cases. Always new, so saving it inserts rather than merges:
  * a row another delivery committed in the meantime then fails the insert instead of being quietly updated.
  */
 @Entity
@@ -38,6 +38,9 @@ class ProcessedEvent(
     /** JSON list of the StartedCases, returned again when the event is delivered a second time. */
     @Column(name = "started_cases")
     var startedCases: String? = null,
+    /** JSON list of the cases this event continued; null on rows from before cases could be continued. */
+    @Column(name = "continued_cases")
+    var continuedCases: String? = null,
 ) : Persistable<String> {
     override fun getId(): String = eventId
 

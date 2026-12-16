@@ -109,7 +109,13 @@ export class ReceiveEmbEventConfigurationComponent implements FunctionConfigurat
       this.originId$.next(formValue.originId || null);
     }
     // Required: a message start event link without an event item never starts a case.
-    const valid = !!formValue.originId && !!formValue.eventItemId;
+    // The correlation is all or nothing; the backend requires it on a receive task or catch event,
+    // as this component is not told which BPMN element it is linked to.
+    const valid =
+      !!formValue.originId &&
+      !!formValue.eventItemId &&
+      !!formValue.correlationKey === !!formValue.correlationVariable &&
+      (!formValue.correlationKey || formValue.correlationKey.startsWith("/"));
     this.valid$.next(valid);
     this.valid.emit(valid);
   }

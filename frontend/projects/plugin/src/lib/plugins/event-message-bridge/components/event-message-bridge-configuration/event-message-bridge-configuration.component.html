@@ -55,4 +55,14 @@
     [widthPx]="350"
   >
   </v-input>
+  <v-input
+    name="skipDuplicateCheck"
+    type="checkbox"
+    [title]="'skipDuplicateCheck' | pluginTranslate: pluginId | async"
+    [margin]="true"
+    [disabled]="obs.disabled"
+    [defaultValue]="!!obs.prefill?.skipDuplicateCheck"
+    [tooltip]="'skipDuplicateCheckTooltip' | pluginTranslate: pluginId | async"
+  >
+  </v-input>
 </v-form>

@@ -50,4 +50,26 @@
     [widthInPx]="350"
   >
   </v-select>
+  <v-input
+    name="correlationKey"
+    [title]="'correlationKey' | pluginTranslate: pluginId | async"
+    [margin]="true"
+    [disabled]="obs.disabled"
+    [defaultValue]="obs.prefill?.correlationKey"
+    [tooltip]="'correlationKeyTooltip' | pluginTranslate: pluginId | async"
+    [widthPx]="350"
+    placeholder="/CasusId"
+  >
+  </v-input>
+  <v-input
+    name="correlationVariable"
+    [title]="'correlationVariable' | pluginTranslate: pluginId | async"
+    [margin]="true"
+    [disabled]="obs.disabled"
+    [defaultValue]="obs.prefill?.correlationVariable"
+    [tooltip]="'correlationVariableTooltip' | pluginTranslate: pluginId | async"
+    [widthPx]="350"
+    placeholder="casusId"
+  >
+  </v-input>
 </v-form>
