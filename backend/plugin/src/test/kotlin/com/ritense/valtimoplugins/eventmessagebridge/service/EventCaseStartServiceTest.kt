@@ -16,8 +16,6 @@
 
 package com.ritense.valtimoplugins.eventmessagebridge.service
 
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.ritense.case.service.CaseDefinitionService
 import com.ritense.case_.domain.definition.CaseDefinition
 import com.ritense.document.domain.Document
@@ -70,6 +68,8 @@ import org.operaton.bpm.model.bpmn.instance.MessageEventDefinition
 import org.operaton.bpm.model.bpmn.instance.Process
 import org.operaton.bpm.model.xml.instance.ModelElementInstance
 import org.semver4j.Semver
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.module.kotlin.jacksonObjectMapper
 import java.util.Optional
 import java.util.UUID
 
@@ -131,7 +131,10 @@ class EventCaseStartServiceTest : BaseTest() {
             eq(DOCUMENT_ID.id),
             eq("Verwerk event"),
         )
-        assertEquals(listOf(StartedCase(link.id, "Verwerk event", PROCESS_INSTANCE_ID, DOCUMENT_ID.toString())), result.startedCases)
+        assertEquals(
+            listOf(StartedCase(link.id, "Verwerk event", PROCESS_INSTANCE_ID, DOCUMENT_ID.toString())),
+            result.startedCases,
+        )
     }
 
     @Test
@@ -194,7 +197,9 @@ class EventCaseStartServiceTest : BaseTest() {
         val link = linked(link(EVENT_ITEM_ID))
         givenACaseCanBeStartedFor(link)
         givenStartMessageCorrelates()
-        whenever(processedEventRepository.findById(EVENT_ID)).thenReturn(Optional.of(ProcessedEvent(eventId = EVENT_ID)))
+        whenever(
+            processedEventRepository.findById(EVENT_ID),
+        ).thenReturn(Optional.of(ProcessedEvent(eventId = EVENT_ID)))
 
         val result = service.handle(event())
 
@@ -330,7 +335,9 @@ class EventCaseStartServiceTest : BaseTest() {
         EmbEvent(eventId = EVENT_ID, eventItemId = EVENT_ITEM_ID, data = data?.let { ObjectMapper().readTree(it) })
 
     private fun linked(vararg links: PluginProcessLink): PluginProcessLink {
-        whenever(pluginProcessLinkRepository.findByPluginActionDefinitionKey("receive-emb-event")).thenReturn(links.toList())
+        whenever(
+            pluginProcessLinkRepository.findByPluginActionDefinitionKey("receive-emb-event"),
+        ).thenReturn(links.toList())
         return links.first()
     }
 
@@ -424,7 +431,10 @@ class EventCaseStartServiceTest : BaseTest() {
         private const val CASE_KEY = "events"
         private const val ACTIVITY_ID = "StartEvent_emb"
         private const val PROCESS_DEFINITION_ID = "verwerk-event:1:1"
-        private var PROCESS_INSTANCE_ID = UUID.randomUUID().toString()
-        private val DOCUMENT_ID = JsonSchemaDocumentId.existingId(UUID.fromString("0a6f1b5e-8a0c-4c5e-9c6e-3d7f2b1a9e11"))
+        private val PROCESS_INSTANCE_ID = UUID.randomUUID().toString()
+        private val DOCUMENT_ID =
+            JsonSchemaDocumentId.existingId(
+                UUID.fromString("0a6f1b5e-8a0c-4c5e-9c6e-3d7f2b1a9e11"),
+            )
     }
 }

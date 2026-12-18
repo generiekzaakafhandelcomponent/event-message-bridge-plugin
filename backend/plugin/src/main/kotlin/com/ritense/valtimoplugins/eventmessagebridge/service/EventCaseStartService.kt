@@ -16,10 +16,6 @@
 
 package com.ritense.valtimoplugins.eventmessagebridge.service
 
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.node.JsonNodeFactory
-import com.fasterxml.jackson.module.kotlin.readValue
 import com.ritense.authorization.AuthorizationContext
 import com.ritense.case.service.CaseDefinitionService
 import com.ritense.document.domain.impl.request.NewDocumentRequest
@@ -32,6 +28,7 @@ import com.ritense.processdocument.service.ProcessDefinitionCaseDefinitionServic
 import com.ritense.processdocument.service.ProcessDocumentAssociationService
 import com.ritense.processlink.domain.ActivityTypeWithEventName
 import com.ritense.processlink.repository.ValtimoPluginProcessLinkRepository
+import com.ritense.valtimo.contract.json.LegacyJsonNodes
 import com.ritense.valtimoplugins.eventmessagebridge.domain.ProcessedEvent
 import com.ritense.valtimoplugins.eventmessagebridge.domain.ReceiveEventProperties
 import com.ritense.valtimoplugins.eventmessagebridge.plugin.EventMessageBridgePlugin
@@ -46,6 +43,10 @@ import org.operaton.bpm.model.bpmn.instance.MessageEventDefinition
 import org.operaton.bpm.model.bpmn.instance.Process
 import org.operaton.bpm.model.xml.instance.ModelElementInstance
 import org.springframework.transaction.annotation.Transactional
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.node.JsonNodeFactory
+import tools.jackson.module.kotlin.readValue
 import java.util.UUID
 
 /** An event EMB received for one of its event items. */
@@ -107,7 +108,9 @@ open class EventCaseStartService(
                 .filter { it.activityType in SUPPORTED_ACTIVITY_TYPES }
                 .filter { propertiesOf(it)?.eventItemId?.trim() == event.eventItemId }
         if (processLinks.isEmpty()) {
-            logger.debug { "EMB event '${event.eventId}' for event item '${event.eventItemId}' matched no process link" }
+            logger.debug {
+                "EMB event '${event.eventId}' for event item '${event.eventItemId}' matched no process link"
+            }
             return EventResult(duplicate = false, startedCases = emptyList())
         }
 
@@ -287,7 +290,9 @@ open class EventCaseStartService(
         }
 
         if (repositoryService.getProcessDefinition(processLink.processDefinitionId).isSuspended) {
-            logger.warn { "Skipping process link for '${processLink.processDefinitionId}': the process definition is suspended" }
+            logger.warn {
+                "Skipping process link for '${processLink.processDefinitionId}': the process definition is suspended"
+            }
             return null
         }
 
@@ -296,8 +301,9 @@ open class EventCaseStartService(
                 .findByProcessDefinitionIdOrNull(ProcessDefinitionId(processLink.processDefinitionId))
                 ?: run {
                     logger.debug {
-                        "Skipping process link for '${processLink.processDefinitionId}': no case definition is linked to it, " +
-                            "typically because it is a system process or an earlier, detached version of the process"
+                        "Skipping process link for '${processLink.processDefinitionId}': " +
+                            "no case definition is linked to it, typically because it is a system process " +
+                            "or an earlier, detached version of the process"
                     }
                     return null
                 }
@@ -308,8 +314,8 @@ open class EventCaseStartService(
             caseDefinitionService.getActiveCaseDefinition(processDefinitionCaseDefinition.id.caseDefinitionId.key)
         if (activeCaseDefinition?.id != processDefinitionCaseDefinition.id.caseDefinitionId) {
             logger.debug {
-                "Skipping process link for '${processLink.processDefinitionId}': it points at a case definition version " +
-                    "that is no longer active"
+                "Skipping process link for '${processLink.processDefinitionId}': " +
+                    "it points at a case definition version that is no longer active"
             }
             return null
         }
@@ -348,7 +354,8 @@ open class EventCaseStartService(
         val businessKey = document.id().toString()
 
         logger.info {
-            "Creating a case for case definition '${activeCaseDefinition.id.key}' (${activeCaseDefinition.id.versionTag}) " +
+            "Creating a case for case definition " +
+                "'${activeCaseDefinition.id.key}' (${activeCaseDefinition.id.versionTag}) " +
                 "by correlating start message '$messageName' to '${processLink.activityId}'"
         }
         // Correlated to the start message rather than started by process definition key: "by key"
@@ -365,7 +372,10 @@ open class EventCaseStartService(
                 .setVariables(variables)
                 .correlateStartMessage()
 
-        val processDefinitionName = repositoryService.getProcessDefinition(processLink.processDefinitionId).let { it.name ?: it.key }
+        val processDefinitionName =
+            repositoryService
+                .getProcessDefinition(processLink.processDefinitionId)
+                .let { it.name ?: it.key }
         // Usually already associated by Valtimo's start event listener; only fill the gap, the same
         // way Valtimo's own start paths do.
         AuthorizationContext.runWithoutAuthorization {
@@ -389,7 +399,7 @@ open class EventCaseStartService(
                 "eventId" to event.eventId,
                 "eventItemId" to event.eventItemId,
             )
-        event.data?.let { variables["eventData"] = it }
+        event.data?.let { variables["eventData"] = LegacyJsonNodes.toJackson2(it) }
         return variables
     }
 
